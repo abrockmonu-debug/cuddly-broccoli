@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Evolution Grid: Play Enabled</title>
+    <style>
+        body {
+            margin: 0; background-color: #0f172a; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; height: 100vh; overflow: hidden;
+            font-family: 'Segoe UI', sans-serif; color: #f8fafc; touch-action: none;
+        }
+        .stats-container { width: 380px; display: flex; justify-content: space-between; margin-bottom: 10px; font-weight: bold; font-size: 14px; }
+        .game-wrapper { display: flex; align-items: flex-start; gap: 15px; position: relative; }
+        canvas {
+            background-color: #1e293b; border: 6px solid #334155; border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.6); cursor: crosshair;
+        }
+        .sidebar { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+        .next-box { background: #1e293b; border: 3px solid #fbbf24; border-radius: 8px; padding: 5px; text-align: center; width: 60px; }
+        .swap-item { font-size: 24px; cursor: pointer; background: #334155; border: 2px solid #38bdf8; border-radius: 8px; padding: 10px; text-align: center; transition: 0.2s; width: 50px;}
+        .swap-item:hover { background: #1e293b; transform: scale(1.05); }
+        .swap-item.active { background: #38bdf8; border-color: white; color: #0f172a; }
+        
+        /* Overlays */
+        #ui-overlay, #leaderboard-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: rgba(15, 23, 42, 0.95); z-index: 10; border-radius: 8px;
+        }
+        #leaderboard-overlay { z-index: 20; display: none; padding: 20px; box-sizing: border-box; }
+        
+        .lb-scroll { width: 100%; overflow-y: auto; margin: 10px 0; border: 1px solid #334155; background: #0f172a; }
+        table { width: 100%; border-collapse: collapse; font-size: 10px; }
+        th { background: #38bdf8; color: #0f172a; padding: 6px; position: sticky; top: 0; }
+        td { padding: 6px; border-bottom: 1px solid #1e293b; text-align: center; }
+
+        .btn { background: #38bdf8; color: #0f172a; border: none; padding: 12px 30px; font-weight: bold; border-radius: 8px; cursor: pointer; margin: 10px; font-size: 18px; }
+        .btn-small { background: #64748b; padding: 8px 16px; font-size: 14px; }
+        .hidden { display: none !important; }
+        .milestone-msg { color: #38bdf8; font-weight: bold; margin-top: 10px; height: 20px; text-align: center; font-size: 14px; }
+    </style>
+</head>
+<body>
+
+    <div class="stats-container">
+        <div>SCORE: <span id="score">0</span> | MERGES: <span id="merge-count">0</span></div>
+        <div style="color: #fbbf24">🕒 <span id="timer">00:00</span></div>
+    </div>
+
+    <div class="game-wrapper">
+        <div class="game-container" style="position: relative;">
+            <canvas id="gridCanvas"></canvas>
+            
+            <div id="ui-overlay">
+                <h1 style="color:#38bdf8; margin: 0 0 20px 0; letter-spacing: 2px;">GRID DROP</h1>
+                <button class="btn" id="play-btn">PLAY GAME</button>
+                <button class="btn btn-small" id="lb-open-btn">HALL OF FAME</button>
+            </div>
+
+            <div id="leaderboard-overlay">
+                <h2 style="color:#fbbf24; margin: 5px;">TOP 1,000,000</h2>
+                <div class="lb-scroll">
+                    <table id="lb-table">
+                        <thead>
+                            <tr>
+                                <th>#</th><th>Player</th><th>Block</th><th>Score</th><th>Merges</th><th>Loc</th>
+                            </tr>
+                        </thead>
+                        <tbody id="lb-body"></tbody>
+                    </table>
+                </div>
+                <button class="btn btn-small" id="lb-close-btn">BACK</button>
+            </div>
+        </div>
+
+        <div class="sidebar">
+            <div class="next-box">
+                <div style="font-size: 10px; color: #fbbf24; margin-bottom: 2px;">NEXT</div>
+                <canvas id="next-canvas" width="45" height="45"></canvas>
+            </div>
+            <div class="swap-item" id="btn-transmute" title="Transmute Block">🔂</div>
+            <div class="swap-item" id="btn-switch" title="Switch Positions">🔄</div>
+            <div class="swap-item" id="btn-reroll" title="Reroll Next">🔁</div>
+            <div class="swap-item" id="btn-mode" title="Switch Mode">🔃</div>
+        </div>
+    </div>
+
+    <div class="milestone-msg" id="msg">Merge to 1024 to Evolve</div>
+
+    <script>
+        const canvas = document.getElementById('gridCanvas');
+        const ctx = canvas.getContext('2d');
+        const nCanvas = document.getElementById('next-canvas');
+        const nCtx = nCanvas.getContext('2d');
+        
+        const rows = 6, cols = 5, cellSize = 60;
+        canvas.width = cols * cellSize; canvas.height = rows * cellSize;
+
+        let grid = [], score = 0, merges = 0, startTime = 0, gameTimer = null;
+        let nextValue = 0, spawnMin = 1, spawnMax = 5, lastMilestone = 512;
+        let activePower = null, selectedBlock = null, gameMode = 'DROP';
+
+        const COLORS = { 
+            2: "#ef4444", 4: "#f97316", 8: "#f59e0b", 16: "#10b981", 32: "#06b6d4", 
+            64: "#3b82f6", 128: "#6366f1", 256: "#8b5cf6", 512: "#d946ef", 
+            1024: "#ec4899", 2048: "#84cc16", 4096: "#0ea5e9" 
+        };
+
+        function generateVal() {
+            return Math.pow(2, Math.floor(Math.random() * (spawnMax - spawnMin + 1)) + spawnMin);
+        }
+
+        // --- CORE GAME ENGINE ---
+        function initGame() {
+            grid = Array(rows).fill().map(() => Array(cols).fill(0));
+            score = 0; merges = 0; spawnMin = 1; spawnMax = 5; lastMilestone = 512;
+            startTime = Date.now();
+            nextValue = generateVal();
+            
+            document.getElementById('score').innerText = "0";
+            document.getElementById('merge-count').innerText = "0";
+            document.getElementById('ui-overlay').classList.add('hidden');
+            document.getElementById('leaderboard-overlay').style.display = 'none';
+            
+            if(gameTimer) clearInterval(gameTimer);
+            gameTimer = setInterval(updateTimer, 1000);
+            
+            draw(); drawNext();
+        }
+
+        function updateTimer() {
+            let diff = Math.floor((Date.now() - startTime) / 1000);
+            let m = Math.floor(diff/60).toString().padStart(2,'0');
+            let s = (diff%60).toString().padStart(2,'0');
+            document.getElementById('timer').innerText = `${m}:${s}`;
+        }
+
+        function draw() {
+            ctx.clearRect(0,0,canvas.width, canvas.height);
+            for(let r=0; r<rows; r++){
+                for(let c=0; c<cols; c++){
+                    let val = grid[r][c];
+                    ctx.fillStyle = val ? (COLORS[val] || "#475569") : "#2d3748";
+                    if(selectedBlock?.r === r && selectedBlock?.c === c) ctx.fillStyle = "#ffffff";
+                    ctx.beginPath(); ctx.roundRect(c*cellSize+4, r*cellSize+4, cellSize-8, cellSize-8, 8); ctx.fill();
+                    if(val) {
+                        ctx.fillStyle = (selectedBlock?.r === r && selectedBlock?.c === c) ? "#000" : "#fff";
+                        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                        ctx.font = "bold 18px Arial"; ctx.fillText(val, c*cellSize+cellSize/2, r*cellSize+cellSize/2);
+                    }
+                }
+            }
+        }
+
+        function drawNext() {
+            nCtx.clearRect(0,0,45,45);
+            nCtx.fillStyle = COLORS[nextValue] || "#475569";
+            nCtx.beginPath(); nCtx.roundRect(5,5,35,35,5); nCtx.fill();
+            nCtx.fillStyle = "white"; nCtx.font = "bold 14px Arial"; nCtx.textAlign="center"; nCtx.textBaseline="middle";
+            nCtx.fillText(nextValue, 22, 22);
+        }
+
+        function processMerges() {
+            let merged = false;
+            for(let r=0; r<rows; r++) {
+                for(let c=0; c<cols; c++) {
+                    if(!grid[r][c]) continue;
+                    // Check Right and Down
+                    if(c < cols-1 && grid[r][c] === grid[r][c+1]) { 
+                        grid[r][c+1] *= 2; grid[r][c] = 0; score += grid[r][c+1]; merges++; merged = true;
+                        checkEvolution(grid[r][c+1]);
+                    }
+                    if(r < rows-1 && grid[r][c] === grid[r+1][c]) { 
+                        grid[r+1][c] *= 2; grid[r][c] = 0; score += grid[r+1][c]; merges++; merged = true;
+                        checkEvolution(grid[r+1][c]);
+                    }
+                }
+            }
+            // Gravity
+            for(let c=0; c<cols; c++) {
+                let col = [];
+                for(let r=0; r<rows; r++) if(grid[r][c]) col.push(grid[r][c]);
+                while(col.length < rows) col.unshift(0);
+                for(let r=0; r<rows; r++) grid[r][c] = col[r];
+            }
+            document.getElementById('score').innerText = score;
+            document.getElementById('merge-count').innerText = merges;
+            if(merged) setTimeout(() => { processMerges(); draw(); }, 100);
+        }
+
+        function checkEvolution(val) {
+            if(val > lastMilestone) {
+                spawnMin++; spawnMax++; lastMilestone = val;
+                let purge = Math.pow(2, spawnMin - 1);
+                for(let r=0; r<rows; r++) for(let c=0; c<cols; c++) if(grid[r][c] === purge) grid[r][c] = 0;
+                document.getElementById('msg').innerText = `EVOLVED! ${purge} GONE.`;
+            }
+        }
+
+        // --- CONTROLS ---
+        canvas.addEventListener('mousedown', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const col = Math.floor((e.clientX - rect.left) / (rect.width / cols));
+            const row = Math.floor((e.clientY - rect.top) / (rect.height / rows));
+
+            if(activePower === 'TRANSMUTE') {
+                if(grid[row][col]) { grid[row][col] = generateVal(); activePower = null; }
+            } else if(activePower === 'SWITCH') {
+                if(!selectedBlock) selectedBlock = {r, c: col}; 
+                else {
+                    let temp = grid[row][col];
+                    grid[row][col] = grid[selectedBlock.r][selectedBlock.c];
+                    grid[selectedBlock.r][selectedBlock.c] = temp;
+                    selectedBlock = null; activePower = null;
+                }
+            } else {
+                for(let r=rows-1; r>=0; r--) {
+                    if(grid[r][col] === 0) { grid[r][col] = nextValue; nextValue = generateVal(); break; }
+                }
+            }
+            document.querySelectorAll('.swap-item').forEach(i => i.classList.remove('active'));
+            processMerges(); draw(); drawNext();
+        });
+
+        // --- BUTTONS ---
+        document.getElementById('play-btn').onclick = initGame;
+        document.getElementById('lb-open-btn').onclick = () => {
+            document.getElementById('leaderboard-overlay').style.display = 'flex';
+            const body = document.getElementById('lb-body');
+            body.innerHTML = "";
+            for(let i=1; i<=50; i++) {
+                body.innerHTML += `<tr><td>${i}</td><td>Player_${i}</td><td>${Math.pow(2, 10+i)}</td><td>${(1000000/i).toFixed(0)}</td><td>${2000-i}</td><td>Accra</td></tr>`;
+            }
+        };
+        document.getElementById('lb-close-btn').onclick = () => document.getElementById('leaderboard-overlay').style.display = 'none';
+        
+        document.getElementById('btn-transmute').onclick = () => { activePower = 'TRANSMUTE'; document.getElementById('btn-transmute').classList.add('active'); };
+        document.getElementById('btn-switch').onclick = () => { activePower = 'SWITCH'; document.getElementById('btn-switch').classList.add('active'); };
+        document.getElementById('btn-reroll').onclick = () => { nextValue = generateVal(); drawNext(); };
+        document.getElementById('btn-mode').onclick = () => { gameMode = (gameMode === 'DROP' ? 'SLIDE' : 'DROP'); alert("Mode: " + gameMode); };
+    </script>
+</body>
+</html>
